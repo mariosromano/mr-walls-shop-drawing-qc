@@ -1,3 +1,5 @@
+> **Prepared migration (December 1, 2026):** The checker now uses OpenAI Responses with `gpt-6.1-sol` by default, not Anthropic. Configure `OPENAI_API_KEY` on the server/Vercel project; optional `OPENAI_MODEL` overrides the model. See `.env.example` for variable names. A ChatGPT/Codex sign-in is not the API credential for this app. Existing checklist and deterministic checks are retained. Deployment and a real drawing smoke test remain required; local build/mock tests do not establish live operation. Older setup notes below describe the pre-migration version.
+
 # M|R Walls Shop Drawing QC
 
 Production-ready quality control tool for M|R Walls shop drawings. Uses Claude AI to analyze PDFs and catch issues before they reach Carlo for review.

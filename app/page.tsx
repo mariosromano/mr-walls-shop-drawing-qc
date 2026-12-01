@@ -156,6 +156,7 @@ export default function ShopDrawingQC() {
   const [renderUrl, setRenderUrl] = useState<string | null | undefined>(undefined); // undefined=not checked, null=none found, string=url
   const [renderUrlConfirmed, setRenderUrlConfirmed] = useState(false);
   const [newRenderUrl, setNewRenderUrl] = useState('');
+  const [editingRenderUrl, setEditingRenderUrl] = useState(false);
   const [checkingProject, setCheckingProject] = useState(false);
   const [overrideIssues, setOverrideIssues] = useState(false);
   const [noRendersNeeded, setNoRendersNeeded] = useState(false);
@@ -164,15 +165,22 @@ export default function ShopDrawingQC() {
   // Auto-check project in Airtable whenever project name changes (debounced)
   useEffect(() => {
     const name = projectNameOverride.trim();
-    if (!name || step !== 'results') return;
+    if (step !== 'results') return;
     setRenderUrl(undefined);
+    setNewRenderUrl('');
+    setEditingRenderUrl(false);
     setRenderUrlConfirmed(false);
     setNoRendersNeeded(false);
+    setCheckingProject(false);
+    if (!name) return;
+    const controller = new AbortController();
+    setCheckingProject(true);
     const timer = setTimeout(async () => {
       setCheckingProject(true);
       try {
-        const res = await fetch(`/api/check-project?name=${encodeURIComponent(name)}`);
+        const res = await fetch(`/api/check-project?name=${encodeURIComponent(name)}`, { signal: controller.signal });
         const data = await res.json();
+        if (controller.signal.aborted) return;
         if (data.found) {
           if (data.noRendersNeeded) {
             setNoRendersNeeded(true);
@@ -183,10 +191,10 @@ export default function ShopDrawingQC() {
         } else {
           setRenderUrl(null);
         }
-      } catch { setRenderUrl(null); }
-      finally { setCheckingProject(false); }
+      } catch { if (!controller.signal.aborted) setRenderUrl(null); }
+      finally { if (!controller.signal.aborted) setCheckingProject(false); }
     }, 600);
-    return () => clearTimeout(timer);
+    return () => { clearTimeout(timer); controller.abort(); };
   }, [projectNameOverride, step]);
 
   // Close reviewer picker when clicking outside
@@ -294,7 +302,7 @@ export default function ShopDrawingQC() {
       });
 
       setProgress(30);
-      setStatusText('Analyzing with Claude AI...');
+      setStatusText('Analyzing with OpenAI...');
 
       // Step 2: Analyze using blob URL
       const analyzeResponse = await fetch('/api/analyze', {
@@ -349,8 +357,10 @@ export default function ShopDrawingQC() {
     setPdfBlobUrl(null);
     setDesignerNotes('');
     setRenderUrl(undefined);
-    setRenderUrlConfirmed(false);
     setNewRenderUrl('');
+    setEditingRenderUrl(false);
+    setRenderUrlConfirmed(false);
+    setNoRendersNeeded(false);
     setCheckingProject(false);
     setOverrideIssues(false);
   };
@@ -371,7 +381,7 @@ export default function ShopDrawingQC() {
                 M|R
               </div>
               <div className="text-left">
-                <h1 className="text-3xl font-bold text-white">Shop Drawing Checker</h1>
+                <h1 className="text-3xl font-bold text-white">Pre-Production Drawing Checker</h1>
                 <p className="text-gray-400">Self-Review Aid</p>
                 <p className="text-gray-500 text-xs mt-0.5">Updated June 2, 2026</p>
               </div>
@@ -466,7 +476,7 @@ export default function ShopDrawingQC() {
                   <Upload className="text-gray-400" size={40} />
                 </div>
                 <div>
-                  <p className="text-xl font-semibold text-white">Drop your Shop Drawing PDF here</p>
+                  <p className="text-xl font-semibold text-white">Drop your Pre-Production Drawing PDF here</p>
                   <p className="text-gray-400 mt-2">or click to browse</p>
                 </div>
               </div>
@@ -624,7 +634,7 @@ export default function ShopDrawingQC() {
               <div>
                 <h2 className="text-2xl font-bold text-white mb-1">{file?.name}</h2>
                 <p className="text-gray-400">
-                  {results.extractedInfo?.projectName || 'Shop Drawing'} • {results.extractedInfo?.location || ''} •{' '}
+                  {results.extractedInfo?.projectName || 'Pre-Production Drawing'} • {results.extractedInfo?.location || ''} •{' '}
                   {results.projectType?.isBacklit ? '💡 Backlit' : 'Standard'}
                 </p>
               </div>
@@ -720,7 +730,7 @@ export default function ShopDrawingQC() {
                     {checkingProject && (
                       <p className="text-xs text-gray-500">Checking render folder...</p>
                     )}
-                    {!checkingProject && renderUrl && !renderUrlConfirmed && (
+                    {!checkingProject && renderUrl && !renderUrlConfirmed && !editingRenderUrl && (
                       <div className="p-3 rounded-lg bg-yellow-500/10 border border-yellow-500/30">
                         <p className="text-xs text-yellow-400 font-medium mb-2">📁 Render folder found — is it up to date?</p>
                         <a href={renderUrl} target="_blank" rel="noopener noreferrer" className="text-xs text-blue-400 underline block mb-2 truncate">{renderUrl}</a>
@@ -730,14 +740,23 @@ export default function ShopDrawingQC() {
                         >
                           ✓ Yes, render folder is current
                         </button>
+                        <button
+                          onClick={() => { setNewRenderUrl(renderUrl); setEditingRenderUrl(true); setRenderUrlConfirmed(false); }}
+                          className="ml-2 text-xs text-orange-300 underline"
+                        >
+                          Update render link
+                        </button>
                       </div>
                     )}
                     {!checkingProject && renderUrl && renderUrlConfirmed && (
-                      <p className="text-xs text-green-400">✅ Render folder confirmed</p>
+                      <div className="text-xs text-green-400">
+                        ✅ Render folder confirmed
+                        <button onClick={() => { setNewRenderUrl(renderUrl); setEditingRenderUrl(true); setRenderUrlConfirmed(false); }} className="ml-2 text-orange-300 underline">Update render link</button>
+                      </div>
                     )}
-                    {!checkingProject && renderUrl === null && (
+                    {!checkingProject && (renderUrl === null || editingRenderUrl) && (
                       <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30">
-                        <p className="text-xs text-red-400 font-medium mb-2">⚠️ No render folder found — add a link to continue</p>
+                        <p className="text-xs text-red-400 font-medium mb-2">{renderUrl ? 'Replace the render folder link' : '⚠️ No render folder found — add a link to continue'}</p>
                         <input
                           type="url"
                           value={newRenderUrl}
@@ -749,12 +768,22 @@ export default function ShopDrawingQC() {
                           disabled={!newRenderUrl.trim()}
                           onClick={async () => {
                             if (!newRenderUrl.trim()) return;
+                            try {
+                              const parsed = new URL(newRenderUrl.trim());
+                              if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error();
+                            } catch {
+                              setSubmitError('Enter a valid http or https render link.');
+                              return;
+                            }
                             setRenderUrl(newRenderUrl.trim());
+                            setNewRenderUrl('');
+                            setEditingRenderUrl(false);
+                            setSubmitError(null);
                             setRenderUrlConfirmed(true);
                           }}
                           className="text-xs bg-orange-500/20 hover:bg-orange-500/30 text-orange-300 px-3 py-1.5 rounded-lg transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                         >
-                          Save render link
+                          Use this render link
                         </button>
                       </div>
                     )}
@@ -779,7 +808,7 @@ export default function ShopDrawingQC() {
                               results,
                               pdfBlobUrl,
                               designerNotes,
-                              renderUrl: newRenderUrl || renderUrl,
+                              renderUrl,
                               overrideIssues,
                               criticalIssues: overrideIssues ? results.criticalIssues : [],
                             }),
@@ -907,7 +936,7 @@ export default function ShopDrawingQC() {
 
           {/* Footer */}
           <div className="mt-10 text-center text-sm text-gray-500">
-            Powered by Claude AI • M|R Walls Shop Drawing QC
+            Powered by OpenAI • M|R Walls Pre-Production Drawing Checker
           </div>
         </div>
       </div>
