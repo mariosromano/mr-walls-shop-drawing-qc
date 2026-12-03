@@ -186,7 +186,7 @@ export async function POST(req: NextRequest) {
       type: 'section',
       text: {
         type: 'mrkdwn',
-        text: `${managerMention} Shop drawing ready for review — *${fullProjectName}*\n📄 ${filename}${version ? `  •  ${version}` : ''}\n*QC:* ${qcLine}${overrideNote}${extraLines ? '\n' + extraLines : ''}`,
+        text: `${managerMention} Drawing ready for review — *${fullProjectName}*\n📄 ${filename}${version ? `  •  ${version}` : ''}\n*QC:* ${qcLine}${overrideNote}${extraLines ? '\n' + extraLines : ''}`,
       },
     },
     { type: 'divider' },
@@ -202,7 +202,7 @@ export async function POST(req: NextRequest) {
 
   const msgRes = await slackPost('chat.postMessage', {
     channel: slackChannelId,
-    text: `${managerMention} Shop drawing ready for review — ${fullProjectName}`,
+    text: `${managerMention} Drawing ready for review — ${fullProjectName}`,
     blocks: reviewBlocks,
   });
   const messageTs = msgRes.ts;
