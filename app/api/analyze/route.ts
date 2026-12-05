@@ -1,12 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import Anthropic from '@anthropic-ai/sdk';
+import { analyzePdf } from '../../../lib/analyze-pdf';
 // pdf-parse imported via require to avoid Next.js App Router static analysis issues
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const pdfParse = require('pdf-parse/lib/pdf-parse.js');
-
-const anthropic = new Anthropic({
-  apiKey: process.env.ANTHROPIC_API_KEY,
-});
 
 const SYSTEM_PROMPT = `You are a deterministic quality control checker for M|R Walls shop drawings. Your job is to evaluate each check independently using exact, binary criteria. Given identical inputs, you must always produce identical outputs. Do not add subjective commentary or vary your language between runs. Use the exact check labels provided. Only report what you can verify from the document.`;
 
@@ -107,9 +103,9 @@ interface SpellingError {
   page: number;
 }
 
-// Deterministic spelling checker — runs before Claude to avoid hallucination.
+// Deterministic spelling checker — runs before the model to avoid hallucination.
 // Extracts raw text from each page and searches for known typos.
-// Returns extractionFailed=true if pdf-parse can't read the file; caller falls back to Claude.
+// Returns extractionFailed=true if pdf-parse can't read the file; caller falls back to the model.
 async function checkSpellingDeterministic(
   pdfBuffer: ArrayBuffer
 ): Promise<{ pass: boolean; errors: SpellingError[]; extractionFailed: boolean }> {
@@ -139,12 +135,12 @@ async function checkSpellingDeterministic(
 
     return { pass: errors.length === 0, errors, extractionFailed: false };
   } catch (err) {
-    console.warn('[spelling-precheck] PDF text extraction failed, falling back to Claude:', err);
+    console.warn('[spelling-precheck] PDF text extraction failed, falling back to the model:', err);
     return { pass: true, errors: [], extractionFailed: true };
   }
 }
 
-// Deterministic filename validator — runs before Claude to avoid hallucination
+// Deterministic filename validator — runs before the model to avoid hallucination
 function validateFilename(filename: string): { pass: boolean; reason: string | null } {
   // Must start with [MM-DD-YYYY] using dashes
   const datePattern = /^\[(\d{2})-(\d{2})-(\d{4})\]/;
@@ -194,17 +190,17 @@ export async function POST(request: NextRequest) {
 
     const base64 = Buffer.from(pdfBuffer).toString('base64');
 
-    // Run deterministic filename check before sending to Claude
+    // Run deterministic filename check before sending to the model
     const filenameValidation = validateFilename(filename || '');
     const filenamePreCheck = filenameValidation.pass
       ? 'FILENAME PRE-CHECK RESULT (FINAL — DO NOT OVERRIDE): PASS — The deterministic validator has confirmed the filename date format and version separator are correct. You MUST mark the filename check as passed. Do not re-analyze the filename, do not compare it to dates inside the drawing, and do not flag it as a future year or any other issue. This result is authoritative and final.'
       : `FILENAME PRE-CHECK RESULT (FINAL — DO NOT OVERRIDE): FAIL — ${filenameValidation.reason} You MUST mark the filename check as a critical failure with exactly this reason and no other. Do not modify or expand this finding.`;
 
-    // Run deterministic spelling check before sending to Claude
+    // Run deterministic spelling check before sending to the model
     const spellingCheck = await checkSpellingDeterministic(pdfBuffer);
     let spellingPreCheck: string;
     if (spellingCheck.extractionFailed) {
-      spellingPreCheck = 'SPELLING PRE-CHECK: EXTRACTION FAILED — Claude must perform the spelling check manually using the checklist rules.';
+      spellingPreCheck = 'SPELLING PRE-CHECK: EXTRACTION FAILED — the model must perform the spelling check manually using the checklist rules.';
     } else if (spellingCheck.pass) {
       spellingPreCheck = 'SPELLING PRE-CHECK: PASS — text was extracted from the PDF and no known typos were found. Mark the spelling check as passed. Do NOT flag any spelling errors.';
     } else {
@@ -231,41 +227,13 @@ export async function POST(request: NextRequest) {
       contextNote += ' CORNERS: NO — skip corner checks.';
     }
 
-    const messageContent: any[] = [
-      {
-        type: 'document',
-        source: {
-          type: 'base64',
-          media_type: 'application/pdf',
-          data: base64,
-        },
-      },
-      {
-        type: 'text',
-        text: `FILENAME: ${filename || 'unknown'}\n\n${filenamePreCheck}\n\n${spellingPreCheck}\n\n${CHECKLIST_PROMPT}${contextNote ? '\n\nPROJECT CONTEXT:' + contextNote : ''}\n\nOutput ONLY the JSON object. No other text.`,
-      },
-    ];
-
-    const response = await anthropic.messages.create({
-      model: 'claude-sonnet-4-5',
-      max_tokens: 4096,
-      temperature: 0,
-      system: SYSTEM_PROMPT,
-      messages: [
-        {
-          role: 'user',
-          content: messageContent,
-        },
-      ],
-    });
-
-    const textContent = response.content.find((block) => block.type === 'text');
-    if (!textContent || textContent.type !== 'text') {
-      throw new Error('No text response from Claude');
-    }
-
+    const responseText = await analyzePdf(
+      base64,
+      filename || 'drawing.pdf',
+      SYSTEM_PROMPT,
+      `FILENAME: ${filename || 'unknown'}\n\n${filenamePreCheck}\n\n${spellingPreCheck}\n\n${CHECKLIST_PROMPT}${contextNote ? '\n\nPROJECT CONTEXT:' + contextNote : ''}\n\nOutput ONLY the JSON object. No other text.`,
+    );
     let results;
-    const responseText = textContent.text.trim();
 
     if (responseText.startsWith('{')) {
       try {
@@ -281,18 +249,18 @@ export async function POST(request: NextRequest) {
           results = JSON.parse(jsonMatch[0]);
         } catch (parseError) {
           console.error('JSON parse error:', parseError);
-          throw new Error('Invalid JSON in Claude response');
+          throw new Error('Invalid JSON in the model response');
         }
       }
     }
 
     if (!results) {
-      throw new Error(`Could not parse JSON from Claude response.`);
+      throw new Error(`Could not parse JSON from the model response.`);
     }
 
     // ── Post-process: enforce deterministic pre-check results ─────────────────
-    // Claude sometimes overrides pre-check instructions. Strip any filename/spelling
-    // entries Claude produced and replace with the authoritative deterministic results.
+    // the model sometimes overrides pre-check instructions. Strip any filename/spelling
+    // entries the model produced and replace with the authoritative deterministic results.
 
     // Filename enforcement
     const filenameEntry = {
@@ -312,7 +280,7 @@ export async function POST(request: NextRequest) {
       results.criticalIssues.unshift(filenameEntry);
     }
 
-    // Spelling enforcement (only when extraction succeeded — Claude handles it otherwise)
+    // Spelling enforcement (only when extraction succeeded — the model handles it otherwise)
     if (!spellingCheck.extractionFailed) {
       const spellingEntry = spellingCheck.pass
         ? {
@@ -363,7 +331,7 @@ export async function POST(request: NextRequest) {
     if (errorMessage.toLowerCase().includes('credit balance') ||
         errorMessage.toLowerCase().includes('billing')) {
       return NextResponse.json(
-        { error: 'Anthropic API credit balance is too low. Please add credits at console.anthropic.com.' },
+        { error: 'OpenAI API billing quota is exhausted. Check the API project billing.' },
         { status: 402 }
       );
     }
